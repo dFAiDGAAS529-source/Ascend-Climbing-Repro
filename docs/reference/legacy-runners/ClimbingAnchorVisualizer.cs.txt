@@ -1,0 +1,264 @@
+using Ascend.Player;
+using Godot;
+
+namespace Ascend.Debugging;
+
+public partial class ClimbingAnchorVisualizer : Node3D
+{
+    private PlayerClimbing? _climbing;
+    private MeshInstance3D? _leftAnchor;
+    private MeshInstance3D? _rightAnchor;
+    private MeshInstance3D? _leftLine;
+    private MeshInstance3D? _rightLine;
+    private MeshInstance3D? _leftQueryVolume;
+    private MeshInstance3D? _rightQueryVolume;
+    private MeshInstance3D? _leftQueryStart;
+    private MeshInstance3D? _rightQueryStart;
+    private MeshInstance3D? _leftQueryEnd;
+    private MeshInstance3D? _rightQueryEnd;
+    private Label3D? _leftLabel;
+    private Label3D? _rightLabel;
+    private MeshInstance3D? _frameNormal;
+    private MeshInstance3D? _frameUp;
+    private MeshInstance3D? _frameRight;
+    private PlayerController? _player;
+    private bool _fullAcquisitionEnabled;
+    private readonly CachedAcquisition _leftCached = new();
+    private readonly CachedAcquisition _rightCached = new();
+
+    public void Initialize(PlayerClimbing climbing, PlayerController? player = null)
+    {
+        _player = player;
+        _climbing = climbing;
+        _leftAnchor = CreateAnchor("LeftAnchor");
+        _rightAnchor = CreateAnchor("RightAnchor");
+        _leftLine = CreateLine("LeftSearchLine", new Color(0.32f, 0.86f, 1f));
+        _rightLine = CreateLine("RightSearchLine", new Color(1f, 0.62f, 0.25f));
+        Color leftColor = new(0.32f, 0.86f, 1f);
+        Color rightColor = new(1f, 0.62f, 0.25f);
+        _leftQueryVolume = CreateQueryVolume("LeftShapeCastVolume", climbing.Config.GrabShapeRadius, leftColor);
+        _rightQueryVolume = CreateQueryVolume("RightShapeCastVolume", climbing.Config.GrabShapeRadius, rightColor);
+        _leftQueryStart = CreateMarker("LeftShapeCastStart", leftColor);
+        _rightQueryStart = CreateMarker("RightShapeCastStart", rightColor);
+        _leftQueryEnd = CreateMarker("LeftShapeCastEnd", leftColor);
+        _rightQueryEnd = CreateMarker("RightShapeCastEnd", rightColor);
+        _leftLabel = CreateLabel("LEFT", leftColor);
+        _rightLabel = CreateLabel("RIGHT", rightColor);
+        _frameNormal = CreateFrameRay("FrameNormal", new Color(1f, 0.95f, 0.3f));
+        _frameUp = CreateFrameRay("FrameUp", new Color(0.35f, 1f, 0.55f));
+        _frameRight = CreateFrameRay("FrameRight", new Color(1f, 0.35f, 0.35f));
+        SetDebugMode(false, false);
+    }
+
+    public void SetEnabled(bool enabled) => SetDebugMode(enabled, false);
+
+    public void SetDebugMode(bool enabled, bool fullAcquisitionEnabled)
+    {
+        Visible = enabled;
+        _fullAcquisitionEnabled = fullAcquisitionEnabled;
+        if (!fullAcquisitionEnabled) SetAcquisitionGeometryVisible(false);
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_climbing is null) return;
+        // Keep the debug-only last-completed result warm while F4 is off, so
+        // enabling it shows the actual last attempt rather than an empty frame.
+        CaptureCompletedQuery(_climbing.Detector.LeftDiagnostics, _climbing.LeftCandidate, _leftCached);
+        CaptureCompletedQuery(_climbing.Detector.RightDiagnostics, _climbing.RightCandidate, _rightCached);
+        if (!Visible) return;
+        if (_fullAcquisitionEnabled)
+        {
+            UpdateQueryVolume(_leftQueryVolume!, _leftQueryStart!, _leftQueryEnd!, _climbing.Detector.LeftSearchOrigin,
+                _climbing.Detector.LeftShapeCastEnd, _climbing.Config.GrabShapeRadius);
+            UpdateQueryVolume(_rightQueryVolume!, _rightQueryStart!, _rightQueryEnd!, _climbing.Detector.RightSearchOrigin,
+                _climbing.Detector.RightShapeCastEnd, _climbing.Config.GrabShapeRadius);
+        }
+        UpdateHand(_climbing.LeftHand, _climbing.Detector.LeftSearchOrigin,
+            _leftAnchor!, _leftLine!, _leftLabel!, _leftCached, _fullAcquisitionEnabled);
+        UpdateHand(_climbing.RightHand, _climbing.Detector.RightSearchOrigin,
+            _rightAnchor!, _rightLine!, _rightLabel!, _rightCached, _fullAcquisitionEnabled);
+        UpdateSurfaceFrame();
+    }
+
+    private static void CaptureCompletedQuery(GrabAcquisitionDiagnostics diagnostics,
+        HandGrabCandidate current, CachedAcquisition cache)
+    {
+        // Diagnostics are reset at BeginTick. QueryDelta is non-zero only after
+        // a complete detector attempt, so cooldown/intermediate stages retain
+        // the last finished result and cannot erase a line for one frame.
+        if (diagnostics.QueryDelta <= 0) return;
+        HandGrabCandidate result = diagnostics.Winner.IsValid ? diagnostics.Winner : current;
+        if (result.IsValid || result.Collider is not null || result.Point.LengthSquared() > 0.000001f)
+            cache.Candidate = result;
+        cache.Outcome = diagnostics.Outcome;
+        cache.Rejection = result.Rejection;
+        cache.Source = result.QuerySource;
+        cache.HasResult = true;
+    }
+
+    private void SetAcquisitionGeometryVisible(bool visible)
+    {
+        if (_leftQueryVolume is not null) _leftQueryVolume.Visible = visible;
+        if (_rightQueryVolume is not null) _rightQueryVolume.Visible = visible;
+        if (_leftQueryStart is not null) _leftQueryStart.Visible = visible;
+        if (_rightQueryStart is not null) _rightQueryStart.Visible = visible;
+        if (_leftQueryEnd is not null) _leftQueryEnd.Visible = visible;
+        if (_rightQueryEnd is not null) _rightQueryEnd.Visible = visible;
+        if (_leftLabel is not null) _leftLabel.Visible = visible;
+        if (_rightLabel is not null) _rightLabel.Visible = visible;
+    }
+
+    private void UpdateSurfaceFrame()
+    {
+        bool show = _player is not null && _climbing is not null && _climbing.ClimbingActive;
+        _frameNormal!.Visible = show;
+        _frameUp!.Visible = show;
+        _frameRight!.Visible = show;
+        if (!show) return;
+        Vector3 center = _player!.GlobalPosition + Vector3.Up * 1.2f;
+        Vector3 wishOrigin = center - _player.Movement.ClimbSurfaceNormal * 0.02f;
+        UpdateFrameRay(_frameNormal!, center, _player.Movement.ClimbSurfaceNormal, 0.55f);
+        UpdateFrameRay(_frameUp!, wishOrigin, _player.Movement.SurfaceUp, 0.5f);
+        UpdateFrameRay(_frameRight!, wishOrigin, _player.Movement.SurfaceRight, 0.5f);
+    }
+
+    private static void UpdateFrameRay(MeshInstance3D ray, Vector3 origin, Vector3 direction, float length)
+    {
+        Vector3 safe = direction.LengthSquared() > 0.0001f ? direction.Normalized() : Vector3.Up;
+        Transform3D sweep = CreateSweepTransform(origin, origin + safe * length);
+        ray.GlobalTransform = new Transform3D(sweep.Basis.Scaled(new Vector3(1f, length, 1f)), sweep.Origin);
+    }
+
+    private MeshInstance3D CreateFrameRay(string name, Color color)
+    {
+        var mesh = new MeshInstance3D
+        {
+            Name = name,
+            Mesh = new CylinderMesh { TopRadius = 0.014f, BottomRadius = 0.014f, Height = 1f },
+            MaterialOverride = PrototypeGeometry.Material(color, true),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+        AddChild(mesh);
+        return mesh;
+    }
+
+    private static void UpdateHand(HandGrabController hand, Vector3 origin,
+        MeshInstance3D anchor, MeshInstance3D line, Label3D label, CachedAcquisition cache,
+        bool fullAcquisitionEnabled)
+    {
+        HandGrabCandidate candidate = cache.Candidate;
+        Vector3 point = hand.IsAttached ? hand.AnchorPoint : candidate.Point;
+        bool show = hand.IsAttached || (fullAcquisitionEnabled && cache.HasResult &&
+            (candidate.Collider is not null || candidate.Point.LengthSquared() > 0.000001f));
+        anchor.Visible = show;
+        label.Visible = show && fullAcquisitionEnabled;
+        line.Visible = show;
+        if (!show) return;
+        anchor.GlobalPosition = point;
+        label.GlobalPosition = point + Vector3.Up * 0.18f;
+        string outcome = cache.HasResult ? $"{cache.Outcome}/{cache.Rejection}" : "NotRun";
+        label.Text = $"{hand.HandSide.ToString().ToUpperInvariant()} {cache.Source.TelemetryName()}\n" +
+            $"s {candidate.Score:0.00} {outcome}";
+        UpdateLine(line, origin, point);
+    }
+
+    private sealed class CachedAcquisition
+    {
+        public HandGrabCandidate Candidate = HandGrabCandidate.Invalid(SurfaceGrabRejectionReason.NoHit);
+        public GrabAcquisitionOutcome Outcome = GrabAcquisitionOutcome.NotRun;
+        public SurfaceGrabRejectionReason Rejection = SurfaceGrabRejectionReason.NoHit;
+        public GrabQuerySource Source = GrabQuerySource.None;
+        public bool HasResult;
+    }
+
+    private static void UpdateQueryVolume(MeshInstance3D volume, MeshInstance3D startMarker, MeshInstance3D endMarker,
+        Vector3 start, Vector3 end, float radius)
+    {
+        float length = start.DistanceTo(end);
+        volume.Visible = length > 0.001f;
+        startMarker.Visible = volume.Visible;
+        endMarker.Visible = volume.Visible;
+        if (!volume.Visible) return;
+        if (volume.Mesh is CapsuleMesh capsule)
+            capsule.Height = Mathf.Max(Mathf.Max(0.01f, radius) * 2f, length + Mathf.Max(0.01f, radius) * 2f);
+        volume.GlobalTransform = CreateSweepTransform(start, end);
+        startMarker.GlobalPosition = start;
+        endMarker.GlobalPosition = end;
+    }
+
+    private static void UpdateLine(MeshInstance3D line, Vector3 start, Vector3 end)
+    {
+        Vector3 delta = end - start;
+        float length = delta.Length();
+        if (length < 0.001f) { line.Visible = false; return; }
+        Transform3D sweep = CreateSweepTransform(start, end);
+        line.GlobalTransform = new Transform3D(sweep.Basis.Scaled(new Vector3(1f, length, 1f)), sweep.Origin);
+    }
+
+    internal static Transform3D CreateSweepTransform(Vector3 start, Vector3 end)
+    {
+        Vector3 axis = end - start;
+        if (axis.LengthSquared() < 0.000001f) return new Transform3D(Basis.Identity, start);
+        Vector3 up = axis.Normalized();
+        Vector3 reference = Mathf.Abs(up.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
+        Vector3 right = reference.Cross(up).Normalized();
+        Vector3 forward = up.Cross(right).Normalized();
+        return new Transform3D(new Basis(right, up, forward), (start + end) * 0.5f);
+    }
+
+    private MeshInstance3D CreateAnchor(string name)
+    {
+        var mesh = new MeshInstance3D { Name = name, Mesh = new SphereMesh { Radius = 0.08f, Height = 0.16f }, MaterialOverride = PrototypeGeometry.Material(new Color(0.45f, 1f, 0.62f), true) };
+        AddChild(mesh);
+        return mesh;
+    }
+
+    private MeshInstance3D CreateLine(string name) => CreateLine(name, new Color(0.45f, 1f, 0.62f));
+
+    private MeshInstance3D CreateLine(string name, Color color)
+    {
+        var mesh = new MeshInstance3D { Name = name, Mesh = new CylinderMesh { TopRadius = 0.008f, BottomRadius = 0.008f, Height = 1f }, MaterialOverride = PrototypeGeometry.Material(color, true) };
+        AddChild(mesh);
+        return mesh;
+    }
+
+    private MeshInstance3D CreateQueryVolume(string name, float radius, Color color)
+    {
+        var material = PrototypeGeometry.Material(color);
+        material.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+        material.AlbedoColor = new Color(color, 0.10f);
+        var mesh = new MeshInstance3D
+        {
+            Name = name,
+            Mesh = new CapsuleMesh
+            {
+                Radius = Mathf.Max(0.01f, radius),
+                Height = Mathf.Max(0.01f, radius) * 2f,
+                RadialSegments = 16
+            },
+            MaterialOverride = material
+        };
+        AddChild(mesh);
+        return mesh;
+    }
+
+    private MeshInstance3D CreateMarker(string name, Color color)
+    {
+        var mesh = new MeshInstance3D
+        {
+            Name = name,
+            Mesh = new SphereMesh { Radius = 0.035f, Height = 0.07f },
+            MaterialOverride = PrototypeGeometry.Material(color, true)
+        };
+        AddChild(mesh);
+        return mesh;
+    }
+
+    private Label3D CreateLabel(string text, Color color)
+    {
+        var label = new Label3D { Text = text, FontSize = 12, Modulate = color, OutlineSize = 2, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, NoDepthTest = true };
+        AddChild(label);
+        return label;
+    }
+}

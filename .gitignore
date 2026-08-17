@@ -1,0 +1,14 @@
+﻿.godot/
+.mono/
+bin/
+obj/
+.vs/
+.vscode/
+.claude/
+*.user
+*.suo
+*.log
+*.tmp
+.tmp-*/
+.tmp-runtime/
+export_presets.cfg

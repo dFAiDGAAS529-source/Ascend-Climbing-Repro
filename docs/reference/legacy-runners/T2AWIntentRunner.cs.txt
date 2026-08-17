@@ -1,0 +1,110 @@
+using Ascend.Player;
+using Ascend.Test;
+using Godot;
+using System;
+
+namespace Ascend.Debugging;
+
+#if DEBUG
+// Production-path smoke: an authored start, a general route-facing camera, a
+// normal left grab and W.  It never looks up/steers to a hold or mutates hand,
+// support, owner, candidate, transform, transfer, or top-out state.
+public sealed partial class T2AWIntentRunner : Node
+{
+    private readonly ReproClimbingGym _gym;
+    private readonly ReproPlayerController _player;
+    private int _ticks;
+    private bool _sawSection07, _sawTransfer, _sawSection08, _sawWall, _sawRising, _sawOver, _sawSettling;
+    private float _section08StartY, _maxY, _requestedUp, _realizedUp;
+    private TopOutState _lastState;
+
+    public T2AWIntentRunner(ReproClimbingGym gym, ReproPlayerController player) { _gym = gym; _player = player; }
+
+    public override void _Ready()
+    {
+        ResetInputs();
+        // Start at the authored approach immediately before Section07.  The
+        // ceiling fixture was moved forward to leave the T2B overhang/edge
+        // corridor, so the older checkpoint (index 3) now lies beyond it and
+        // would bypass the Section07 acquisition entirely.
+        _player.Respawn.SetSpawn(_gym.AuthoredSpawn(5));
+        _player.Respawn.Respawn(false);
+        // One route-level orientation only; no per-hold aiming or steering.
+        _player.Camera.LookAt(new Vector3(0f, 22f, 0.5f), Vector3.Up);
+        Input.ActionPress("grab_left");
+        Input.ActionPress("move_forward");
+        GD.Print("SMOKE_T2A_W_INTENT PREFIX BEGIN authored-start ordinary-grab W production-path");
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        try
+        {
+            _ticks++;
+            TraversalIntentSelection selected = _player.TraversalResolver.LastSelection;
+            Require(_player.TraversalResolver.ResolveCallsThisTick <= 1, "resolver-actions-per-tick>1");
+            if (!_sawSection07 && _player.Movement.SupportId == "section07:ceiling")
+            {
+                _sawSection07 = true;
+                GD.Print("SMOKE_T2A_W_INTENT ACQUIRED support=section07:ceiling");
+            }
+            if (!_sawTransfer && selected.Action == TraversalIntentAction.SurfaceTransfer)
+            {
+                _sawTransfer = true;
+                GD.Print($"SMOKE_T2A_W_INTENT SELECT action=SurfaceTransfer target={selected.Candidate.TargetSupportId} score={selected.Candidate.Score:0.000} candidates={selected.CandidateCount}");
+            }
+            if (_player.Movement.SupportId == "section08:final-wall")
+            {
+                if (!_sawSection08)
+                {
+                    _section08StartY = _maxY = _player.GlobalPosition.Y;
+                    GD.Print($"SMOKE_T2A_W_INTENT AUTHORITATIVE support=section08:final-wall frame={_player.Movement.SurfaceFrameMode}");
+                }
+                _sawSection08 = true;
+                _sawWall |= _player.Movement.SurfaceFrameMode == SurfaceFrameMode.Wall;
+                _maxY = Mathf.Max(_maxY, _player.GlobalPosition.Y);
+                _requestedUp = Mathf.Max(_requestedUp, _player.Movement.RequestedVelocity.Dot(_player.Movement.SurfaceUp));
+                _realizedUp = Mathf.Max(_realizedUp, _player.Movement.RealVelocity.Dot(_player.Movement.SurfaceUp));
+            }
+            _sawRising |= _player.TopOut.State == TopOutState.Rising;
+            _sawOver |= _player.TopOut.State == TopOutState.MovingOver;
+            _sawSettling |= _player.TopOut.State == TopOutState.Settling;
+            if (_lastState != _player.TopOut.State)
+            {
+                GD.Print($"SMOKE_T2A_W_INTENT STATE {_lastState}->{_player.TopOut.State} action={selected.Action} support={_player.Movement.SupportId} pending={_player.Movement.PendingSupportId}");
+                _lastState = _player.TopOut.State;
+            }
+            if (_player.TopOut.State == TopOutState.Completed)
+            {
+                Require(_sawSection07, "section07-not-acquired");
+                Require(_sawTransfer, "surface-transfer-not-selected");
+                Require(_sawSection08 && _sawWall, "section08-not-authoritative-wall");
+                Require(_requestedUp > 0.1f && _realizedUp > 0.05f && _maxY > _section08StartY + 0.1f, "W-no-real-up");
+                Require(_sawRising && _sawOver && _sawSettling && _player.IsOnFloor(), "topout-incomplete");
+                Pass();
+            }
+            else if (_ticks > 1500) Fail("timeout");
+        }
+        catch (Exception error) { Fail(error.Message); }
+    }
+
+    private void Pass()
+    {
+        ResetInputs();
+        GD.Print($"SMOKE_T2A_W_INTENT POSTFIX PASS Section07>SurfaceTransfer>Section08>Wall>W-up>TopOut>Grounded requestedUp={_requestedUp:0.000} realizedUp={_realizedUp:0.000} dy={_maxY - _section08StartY:0.000}");
+        GetTree().Quit(0); SetPhysicsProcess(false);
+    }
+
+    private void Fail(string reason)
+    {
+        ResetInputs();
+        TraversalIntentSelection selected = _player.TraversalResolver.LastSelection;
+        string collision = _player.Movement.SlideCollisions.Length > 0 ? _player.Movement.SlideCollisions[0].ColliderName : "none";
+        GD.PrintErr($"SMOKE_T2A_W_INTENT PREFIX FAIL ticks={_ticks} reason={reason} pos={_player.GlobalPosition} collision={collision} v2={_player.Movement.SurfaceControllerV2Active} support={_player.Movement.SupportId}/{_player.Movement.SurfaceFrameMode} hands={_player.Climbing.LeftHand.State}/{_player.Climbing.LeftHand.Collider?.GetClass()} release={_player.Climbing.LeftHand.LastReleaseReason} anchor={_player.Climbing.LeftHand.AnchorPoint} pending={_player.Climbing.PendingTransferSupportId} attempts={_player.Climbing.AttachedTransferAttempts} commits={_player.Climbing.AttachedTransferCommits}/{_player.Climbing.AttachedAnchorAdvanceCommits} lastReject={_player.Climbing.LastTransferRejectReason} intent={selected.Family}/{selected.Action} count={selected.CandidateCount} target={selected.Candidate.TargetSupportId} point={selected.Candidate.EntryPoint} score={selected.Candidate.Score:0.000} reject={selected.TopRejectReason} transition={selected.Transition} raw={_player.Movement.RawInput} up={_player.Movement.SurfaceUp} wish={_player.Movement.ClimbWishDirection} inputVel={_player.Movement.ClimbInputContribution} candidate={_player.Movement.CandidateVelocity} dist={_player.Movement.LeftDistance:0.000} stretch={_player.Movement.LeftStretch:0.000} hard={_player.Movement.LeftHardLimitContribution} clear={_player.Movement.SurfaceClearanceCurrent:0.000}/{_player.Movement.SurfaceClearanceError:0.000} motion={_player.Movement.RequestedVelocity}->{_player.Movement.RealVelocity} topout={_player.TopOut.State}/{_player.TopOut.Candidate.RejectionReason} diag={_player.Climbing.Detector.LeftDiagnostics.Outcome}/{_player.Climbing.Detector.LeftDiagnostics.RejectionSummary()} validated={_player.Climbing.Detector.LeftDiagnostics.ValidatedCount} generated={_player.Climbing.Detector.LeftDiagnostics.GeneratedTotal} left={_player.Climbing.LeftCandidate.Rejection}/{_player.Climbing.LeftCandidate.Point} pendingCandidate={_player.Climbing.PendingTransferCandidate.Rejection}/{_player.Climbing.PendingTransferCandidate.Point}");
+        GetTree().Quit(1); SetPhysicsProcess(false);
+    }
+
+    private static void ResetInputs() { Input.ActionRelease("grab_left"); Input.ActionRelease("grab_right"); Input.ActionRelease("move_forward"); }
+    private static void Require(bool condition, string reason) { if (!condition) throw new InvalidOperationException(reason); }
+}
+#endif

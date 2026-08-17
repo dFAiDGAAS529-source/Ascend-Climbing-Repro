@@ -1,0 +1,160 @@
+using Ascend.Player;
+using Ascend.Test;
+using Godot;
+using System;
+
+namespace Ascend.Debugging;
+
+#if DEBUG
+/// Production-path T2B smoke.  It starts at an authored Section06 approach,
+/// presses ordinary LMB+W, and observes only the live controller pipeline.
+/// No hand/support/candidate/transfer/top-out state is injected here.
+public sealed partial class T2BSameColliderFaceTransferRunner : Node
+{
+    private readonly ReproClimbingGym _gym;
+    private readonly ReproPlayerController _player;
+    private int _ticks;
+    private bool _sawSection06;
+    private bool _sawSection07Lower;
+    private bool _sawPatchTransfer;
+    private ulong _section06ColliderId;
+    private ulong _section07ColliderId;
+    private string _lowerPatch = "none";
+    private Vector3 _lowerNormal;
+    private SurfaceFrameMode _lowerFrame;
+    private Vector3 _sideNormal;
+    private SurfaceFrameMode _sideFrame;
+    private float _postTransferRequestedUp;
+    private float _postTransferRealizedUp;
+    private float _postTransferDistance;
+    private int _transferSelections;
+    private int _transferCommits;
+    private bool _sawSideSelection;
+    private bool _sawSideCommit;
+    private int _patchTransferTick = -1;
+    private bool _wPressed;
+
+    public T2BSameColliderFaceTransferRunner(ReproClimbingGym gym, ReproPlayerController player)
+    { _gym = gym; _player = player; }
+
+    public override void _Ready()
+    {
+        ResetInputs();
+        _player.Respawn.SetSpawn(_gym.AuthoredSpawn(4));
+        _player.Respawn.Respawn(false);
+        // One broad route-facing orientation only; no hold or face targeting.
+        // One route-facing view only.  On the ceiling W follows the projected
+        // camera tangent toward the back of the authored slab, where the
+        // neighboring side patch is reachable; no hold/face steering is used.
+        _player.Camera.LookAt(new Vector3(0f, 20.8f, 6.0f), Vector3.Up);
+        Input.ActionPress("grab_left");
+        GD.Print("SMOKE_T2B_SAME_COLLIDER_FACE_TRANSFER PREFIX BEGIN authored-section06 ordinary-grab W production-path");
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        try
+        {
+            _ticks++;
+            if (!_wPressed && _player.Climbing.LeftHand.IsAttached)
+            {
+                _wPressed = true;
+                Input.ActionPress("move_forward");
+                GD.Print("SMOKE_T2B... W_PRESS after ordinary Section06 grab");
+            }
+            TraversalIntentSelection selection = _player.TraversalResolver.LastSelection;
+            Require(_player.TraversalResolver.ResolveCallsThisTick <= 1, "resolver-actions-per-tick>1");
+            string support = _player.Movement.SupportId;
+            string patch = _player.Movement.SupportPatchId;
+            Vector3 normal = _player.Movement.ClimbSurfaceNormal;
+            if (!_sawSection06 && support == "section06:overhang-panel")
+            {
+                _sawSection06 = true;
+                _section06ColliderId = _player.Climbing.LeftHand.Collider?.GetInstanceId() ?? 0;
+                GD.Print($"SMOKE_T2B... SECTION06 support={support} collider={_section06ColliderId} patch={patch} normal={normal} frame={_player.Movement.SurfaceFrameMode}");
+            }
+            if (!_sawSection07Lower && support == "section07:ceiling")
+            {
+                Require(_sawSection06, "section07-acquired-before-section06");
+                _sawSection07Lower = true;
+                _section07ColliderId = _player.Climbing.LeftHand.Collider?.GetInstanceId() ?? 0;
+                Require(_section07ColliderId != 0, "section07-lower-collider-missing");
+                _lowerPatch = patch;
+                _lowerNormal = normal;
+                _lowerFrame = _player.Movement.SurfaceFrameMode;
+                GD.Print($"SMOKE_T2B... SECTION07_LOWER support={support} collider={_player.Climbing.LeftHand.Collider?.GetInstanceId() ?? 0} patch={patch} normal={normal} frame={_player.Movement.SurfaceFrameMode}");
+            }
+            if (selection.Action == TraversalIntentAction.SurfaceTransfer)
+            {
+                _transferSelections++;
+                if (selection.Candidate.TargetPatchId == "section07:side-face") _sawSideSelection = true;
+                GD.Print($"SMOKE_T2B... CANDIDATE action={selection.Action} target={selection.Candidate.TargetSupportId}/{selection.Candidate.TargetPatchId} score={selection.Candidate.Score:0.000} reject={selection.TopRejectReason} phase={_player.Movement.TransferPhase} current={_player.Movement.SupportId}/{_player.Movement.SupportPatchId} last={_player.Movement.LastTransferTo}");
+            }
+            _transferCommits = _player.Climbing.AttachedTransferCommits;
+            if (_sawSection07Lower && !_sawPatchTransfer && patch == "section07:side-face")
+            {
+                Require(_player.Climbing.LeftHand.Collider?.GetInstanceId() == _section07ColliderId, "collider-changed-during-face-transfer");
+                Require(_lowerPatch == "section07:ceiling" && patch == "section07:side-face", "unexpected-patch-transfer");
+                Require(_lowerNormal.Dot(normal) < 0.9f, "patch-normal-did-not-change");
+                Require(_lowerFrame == SurfaceFrameMode.Ceiling && _player.Movement.SurfaceFrameMode == SurfaceFrameMode.Wall, "surface-frame-did-not-change");
+                _sawPatchTransfer = true;
+                _patchTransferTick = _ticks;
+                _sideNormal = normal;
+                _sideFrame = _player.Movement.SurfaceFrameMode;
+                _sawSideCommit = _transferCommits >= 2;
+                GD.Print($"SMOKE_T2B... PATCH_TRANSFER collider={_section07ColliderId} patch={_lowerPatch}->{patch} normal={_lowerNormal}->{normal} frame={_lowerFrame}->{_player.Movement.SurfaceFrameMode} phase={_player.Movement.TransferPhase} commits={_transferCommits}");
+            }
+            if (_sawPatchTransfer)
+            {
+                _postTransferRequestedUp = Mathf.Max(_postTransferRequestedUp,
+                    _player.Movement.RequestedVelocity.Dot(_player.Movement.SurfaceUp));
+                _postTransferRealizedUp = Mathf.Max(_postTransferRealizedUp,
+                    _player.Movement.RealVelocity.Dot(_player.Movement.SurfaceUp));
+                _postTransferDistance += _player.Movement.PositionDelta.Length();
+            }
+            if (_sawPatchTransfer && _ticks > _patchTransferTick + 12
+                && _postTransferRequestedUp > 0.05f && _postTransferRealizedUp > 0.01f && _postTransferDistance > 0.05f)
+            {
+                Require(_sawSection06 && _sawSection07Lower, "section06-or-section07-not-observed");
+                Require(_section07ColliderId != 0 && _player.Climbing.LeftHand.Collider?.GetInstanceId() == _section07ColliderId, "collider-changed-during-face-transfer");
+                Require(_sawSideSelection, "side-face-surface-transfer-not-selected");
+                Require(_sawSideCommit, "side-face-transfer-not-committed");
+                Require(_sideNormal.Dot(_lowerNormal) < 0.9f && _sideFrame == SurfaceFrameMode.Wall, "side-face-authority-not-active");
+                Require(_transferSelections <= 8 && _transferCommits <= 2, $"transfer-storm selections={_transferSelections} commits={_transferCommits}");
+                Pass();
+            }
+            else if (_ticks > 300) Fail("same-collider-face-transfer-not-reached");
+        }
+        catch (Exception error) { Fail(error.Message); }
+    }
+
+    private void Pass()
+    {
+        ResetInputs();
+        GD.Print($"SMOKE_T2B_SAME_COLLIDER_FACE_TRANSFER POSTFIX PASS Section06>Section07-lower>same-collider-patch-transfer edge-motion=W " +
+            $"collider={_section07ColliderId} patch={_lowerPatch}->section07:side-face normal={_lowerNormal}->{_sideNormal} frame={_lowerFrame}->{_sideFrame} " +
+            $"selected={_transferSelections} commits={_transferCommits} requestedUp={_postTransferRequestedUp:0.000} realizedUp={_postTransferRealizedUp:0.000} edgeDistance={_postTransferDistance:0.000}");
+        GetTree().Quit(0); SetPhysicsProcess(false);
+    }
+
+    private void Fail(string reason)
+    {
+        ResetInputs();
+        TraversalIntentSelection selection = _player.TraversalResolver.LastSelection;
+        GrabAcquisitionDiagnostics d = _player.Climbing.Detector.LeftDiagnostics;
+        string collider = _player.Climbing.LeftHand.Collider is null ? "none" : $"{_player.Climbing.LeftHand.Collider.GetInstanceId()}:{_player.Climbing.LeftHand.Collider.Name}";
+            string collision = _player.Movement.SlideCollisions.Length > 0 ? _player.Movement.SlideCollisions[0].ColliderName : "none";
+            GD.PrintErr($"SMOKE_T2B_SAME_COLLIDER_FACE_TRANSFER PREFIX FAIL ticks={_ticks} reason={reason} collision={collision} " +
+            $"support={_player.Movement.SupportId} collider={collider} patch={_player.Movement.SupportPatchId} normal={_player.Movement.ClimbSurfaceNormal} frame={_player.Movement.SurfaceFrameMode} " +
+                $"candidate={selection.Action}/{selection.Candidate.TargetSupportId} score={selection.Candidate.Score:0.000} reject={selection.TopRejectReason}/{d.RejectionSummary()} transferReject={_player.Climbing.LastTransferRejectReason} " +
+            $"pending={_player.Climbing.PendingTransferSupportId} selected={selection.Action} transferPhase={_player.Movement.MovementPhase} motion={_player.Movement.RequestedVelocity}->{_player.Movement.RealVelocity} " +
+            $"pos={_player.GlobalPosition} section06={_sawSection06} section07Lower={_sawSection07Lower} patchTransfer={_sawPatchTransfer} selections={_transferSelections} commits={_transferCommits}");
+        GetTree().Quit(1); SetPhysicsProcess(false);
+    }
+
+    private static void ResetInputs()
+    { Input.ActionRelease("grab_left"); Input.ActionRelease("grab_right"); Input.ActionRelease("move_forward"); }
+    private static void Require(bool condition, string reason)
+    { if (!condition) throw new InvalidOperationException(reason); }
+}
+#endif

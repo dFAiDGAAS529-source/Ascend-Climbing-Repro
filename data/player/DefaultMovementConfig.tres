@@ -1,0 +1,24 @@
+[gd_resource type="Resource" script_class="MovementConfig" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/player/MovementConfig.cs" id="1"]
+
+[resource]
+script = ExtResource("1")
+WalkSpeed = 5.0
+SprintSpeed = 7.8
+GroundAcceleration = 30.0
+GroundDeceleration = 34.0
+AirAcceleration = 8.5
+AirControl = 0.65
+Gravity = 21.0
+JumpVelocity = 7.35
+WalkableStepHeight = 0.0
+CoyoteTime = 0.1
+JumpBufferTime = 0.12
+MouseSensitivity = 0.0022
+MinimumPitch = -89.0
+MaximumPitch = 89.0
+BaseFov = 75.0
+SprintFov = 82.0
+FovChangeSpeed = 9.0
+FallRespawnHeight = -14.0

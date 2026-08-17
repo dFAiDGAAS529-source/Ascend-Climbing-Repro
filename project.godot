@@ -1,0 +1,112 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="Ascend Climbing Repro"
+run/main_scene="res://scenes/repro/ClimbingGym.tscn"
+config/features=PackedStringArray("4.7", "C#", "GL Compatibility")
+boot_splash/bg_color=Color(0.02, 0.025, 0.035, 1)
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+
+[dotnet]
+
+project/assembly_name="AscendClimbingRepro"
+
+[input]
+
+move_forward={
+"deadzone": 0.5,
+"events": []
+}
+move_backward={
+"deadzone": 0.5,
+"events": []
+}
+move_left={
+"deadzone": 0.5,
+"events": []
+}
+move_right={
+"deadzone": 0.5,
+"events": []
+}
+jump={
+"deadzone": 0.5,
+"events": []
+}
+sprint={
+"deadzone": 0.5,
+"events": []
+}
+interact={
+"deadzone": 0.5,
+"events": []
+}
+pause={
+"deadzone": 0.5,
+"events": []
+}
+toggle_debug={
+"deadzone": 0.5,
+"events": []
+}
+respawn={
+"deadzone": 0.5,
+"events": []
+}
+grab_left={
+"deadzone": 0.5,
+"events": [Object(InputEventMouseButton,"button_index":1)]
+}
+grab_right={
+"deadzone": 0.5,
+"events": [Object(InputEventMouseButton,"button_index":2)]
+}
+grab={
+"deadzone": 0.5,
+"events": []
+}
+release_grab={
+"deadzone": 0.5,
+"events": []
+}
+primary_tool={
+"deadzone": 0.5,
+"events": []
+}
+secondary_tool={
+"deadzone": 0.5,
+"events": []
+}
+
+[layer_names]
+
+3d_physics/layer_1="World"
+3d_physics/layer_2="Player"
+3d_physics/layer_3="Interactable"
+3d_physics/layer_4="Grabbable"
+3d_physics/layer_5="Enemy"
+3d_physics/layer_6="Hazard"
+3d_physics/layer_7="Trigger"
+3d_physics/layer_8="ResourcePickup"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.015, 0.02, 0.03, 1)

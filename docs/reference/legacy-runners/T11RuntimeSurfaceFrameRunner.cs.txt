@@ -1,0 +1,303 @@
+using Ascend.Player;
+using Ascend.Test;
+using Godot;
+using System;
+
+namespace Ascend.Debugging;
+
+#if DEBUG
+/// <summary>
+/// Production-path T1.1 regression. It only positions/aims the player and
+/// drives ordinary actions; acquisition, ownership, support transfer and the
+/// sole PlayerMovement.MoveAndSlide path remain live.
+/// </summary>
+public sealed partial class T11RuntimeSurfaceFrameRunner : Node
+{
+    private readonly ReproClimbingGym _gym;
+    private readonly ReproPlayerController _player;
+    private StaticBody3D _ceiling = null!;
+    private StaticBody3D _finalHold = null!;
+    private StaticBody3D _wallHold = null!;
+    private int _phase;
+    private int _ticks;
+    private int _yawIndex;
+    private bool _ceilingDCheck;
+    private bool _wallWCheck;
+    private readonly float[] _yaws = [0f, 90f, 180f];
+    private bool _pendingObserved;
+
+    public T11RuntimeSurfaceFrameRunner(ReproClimbingGym gym, ReproPlayerController player)
+    { _gym = gym; _player = player; }
+
+    public override void _Ready()
+    {
+        _player.SetPhysicsProcess(false);
+        _ceiling = _gym.CourseRoot!.GetNode<StaticBody3D>("Section7CeilingTraversal/CeilingTraversalSlab");
+        _finalHold = _gym.CourseRoot.GetNode<StaticBody3D>("Section8FinalClimb/FinalHold1");
+        _wallHold = _gym.CourseRoot.GetNode<StaticBody3D>("Section1BasicVertical/BasicHold3");
+        BeginCeiling();
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        try
+        {
+            float dt = float.IsFinite((float)delta) && delta > 0.000001 ? (float)delta : 1f / 60f;
+            Tick(dt);
+            _ticks++;
+            switch (_phase)
+            {
+                case 0: AwaitCeiling(); break;
+                case 1: CheckCeilingYaw(); break;
+                case 2: AwaitWall(); break;
+                case 3: CheckWallInput(); break;
+                case 4: AwaitTransferOwner(); break;
+                case 5: AwaitTransferPending(); break;
+                case 6: AwaitTransferCommit(); break;
+            }
+        }
+        catch (Exception exception) { Fail(exception.Message); }
+    }
+
+    private void BeginCeiling()
+    {
+        ResetState();
+        // Under the slab, close enough for the ordinary hand-origin reach.
+        _player.GlobalPosition = new Vector3(0f, 19.20f, 3.00f);
+        _player.Velocity = Vector3.Zero;
+        Aim(_ceiling.GlobalPosition + new Vector3(0.15f, -0.25f, -1.70f));
+        Input.ActionPress("grab_left");
+        _phase = 0; _ticks = 0;
+    }
+
+    private void AwaitCeiling()
+    {
+        if (!_player.Climbing.LeftHand.IsAttached)
+        {
+            if (_ticks > 150) Fail("ceiling-acquisition " + Describe(HandSide.Left));
+            return;
+        }
+        Require(_player.Movement.SupportId == "section07:ceiling", $"ceiling-support={_player.Movement.SupportId}");
+        SetCameraYaw(_yaws[0]);
+        Input.ActionPress("move_forward");
+        _ceilingDCheck = false;
+        _phase = 1; _ticks = 0;
+    }
+
+    private void CheckCeilingYaw()
+    {
+        if (_ticks < 20) return;
+        if (!_ceilingDCheck)
+        {
+            AssertCeilingInput(_yaws[_yawIndex]);
+            Input.ActionRelease("move_forward");
+            Input.ActionPress("move_right");
+            _ceilingDCheck = true;
+            _ticks = 0;
+            return;
+        }
+        AssertCeilingInput(_yaws[_yawIndex], checkRight: true);
+        Input.ActionRelease("move_right");
+        if (++_yawIndex < _yaws.Length)
+        {
+            SetCameraYaw(_yaws[_yawIndex]);
+            Input.ActionPress("move_forward");
+            _ceilingDCheck = false;
+            _ticks = 0;
+            return;
+        }
+        BeginWall();
+    }
+
+    private void BeginWall()
+    {
+        ResetState();
+        Vector3 normal = ClimbingSupportResolver.Resolve(_wallHold, _wallHold.GlobalPosition).WorldNormal;
+        _player.GlobalPosition = _wallHold.GlobalPosition - Vector3.Up * _player.Climbing.Config.R1ConstraintOriginHeight + normal * 0.92f;
+        _player.Velocity = Vector3.Zero;
+        Aim(_wallHold.GlobalPosition);
+        Input.ActionPress("grab_left");
+        _phase = 2; _ticks = 0;
+    }
+
+    private void AwaitWall()
+    {
+        if (!_player.Climbing.LeftHand.IsAttached)
+        {
+            if (_ticks > 150) Fail("wall-acquisition " + Describe(HandSide.Left));
+            return;
+        }
+        Require(_player.Movement.SurfaceFrameMode == SurfaceFrameMode.Wall, $"wall-mode={_player.Movement.SurfaceFrameMode}");
+        Input.ActionPress("move_right");
+        _wallWCheck = false;
+        _phase = 3; _ticks = 0;
+    }
+
+    private void CheckWallInput()
+    {
+        if (_ticks < 12) return;
+        PlayerMovement movement = _player.Movement;
+        if (!_wallWCheck)
+        {
+            Require(movement.ClimbWishDirection.Dot(movement.SurfaceRight) > 0.99f,
+                $"wall D={movement.ClimbWishDirection} right={movement.SurfaceRight}");
+            Require(Mathf.Abs(movement.ClimbWishDirection.Y) < 0.001f,
+                $"wall D vertical leakage={movement.ClimbWishDirection}");
+            Input.ActionRelease("move_right");
+            Input.ActionPress("move_forward");
+            _wallWCheck = true;
+            _ticks = 0;
+            return;
+        }
+        Require(movement.ClimbWishDirection.Dot(movement.SurfaceUp) > 0.99f,
+            $"wall W={movement.ClimbWishDirection} up={movement.SurfaceUp}");
+        Input.ActionRelease("move_forward");
+        BeginTransfer();
+    }
+
+    private void BeginTransfer()
+    {
+        ResetState();
+        _player.GlobalPosition = new Vector3(0f, 19.20f, 3.00f);
+        _player.Velocity = Vector3.Zero;
+        Aim(_ceiling.GlobalPosition + new Vector3(0.15f, -0.25f, -1.70f));
+        Input.ActionPress("grab_left");
+        _phase = 4; _ticks = 0;
+    }
+
+    private void AwaitTransferOwner()
+    {
+        if (!_player.Climbing.LeftHand.IsAttached)
+        {
+            if (_ticks > 150) Fail("transfer-owner-acquisition " + Describe(HandSide.Left));
+            return;
+        }
+        Require(_player.Movement.SupportId == "section07:ceiling", $"transfer-owner={_player.Movement.SupportId}");
+        Aim(_finalHold.GlobalPosition);
+        Input.ActionPress("grab_right");
+        _phase = 5; _ticks = 0;
+    }
+
+    private void AwaitTransferPending()
+    {
+        if (!_player.Climbing.RightHand.IsAttached)
+        {
+            if (_ticks > 180) Fail("section08-pending " + Describe(HandSide.Right));
+            return;
+        }
+        Require(_player.Climbing.RightHand.Collider == _finalHold,
+            $"section08-winner={_player.Climbing.RightHand.Collider?.Name}");
+        Require(_player.Movement.PendingSupportId == "section08:final-wall",
+            $"section08-pending-support={_player.Movement.PendingSupportId}");
+        Require(_player.Movement.SupportId == "section07:ceiling", "pending-mutated-authoritative-frame");
+        _pendingObserved = true;
+        Input.ActionRelease("grab_left");
+        _phase = 6; _ticks = 0;
+    }
+
+    private void AwaitTransferCommit()
+    {
+        if (_player.Climbing.LeftHand.IsAttached)
+        {
+            if (_ticks > 30) Fail("section07-owner-release-timeout");
+            return;
+        }
+        Require(_pendingObserved && _player.Climbing.RightHand.IsAttached, "transfer-hands-not-atomic");
+        Require(_player.Movement.SupportId == "section08:final-wall"
+            && _player.Movement.SurfaceFrameMode == SurfaceFrameMode.Wall,
+            $"section08-transfer={_player.Movement.SupportId}/{_player.Movement.SurfaceFrameMode}");
+        Require(_player.Movement.LastTransferFrom == "section07:ceiling"
+            && _player.Movement.LastTransferTo == "section08:final-wall",
+            $"section08-transfer-history={_player.Movement.LastTransferFrom}->{_player.Movement.LastTransferTo}");
+        Require(_player.Movement.DiagnosticsFinite, "non-finite-production-telemetry");
+        Input.ActionRelease("grab_right");
+        GD.Print("SMOKE_T11_RUNTIME_SURFACE_FRAME PASS ceiling-yaw=0/90/180 W=screen-forward D=screen-right " +
+            "wall=W-up-D-horizontal section07-to-section08=pending-and-atomic MoveAndSlide=production");
+        GetTree().Quit(0);
+        SetPhysicsProcess(false);
+    }
+
+    private void AssertCeilingInput(float yaw, bool checkRight = false)
+    {
+        PlayerMovement movement = _player.Movement;
+        Vector3 cameraForward = -_player.Camera.GlobalBasis.Z;
+        cameraForward.Y = 0f;
+        cameraForward = cameraForward.Normalized();
+        Require(movement.SurfaceFrameMode == SurfaceFrameMode.Ceiling, $"ceiling-mode={movement.SurfaceFrameMode}");
+        Require(Finite(movement.SurfaceUp) && Finite(movement.SurfaceRight)
+            && Mathf.Abs(movement.SurfaceUp.Dot(movement.SurfaceRight)) < 0.001f,
+            $"ceiling-non-orthogonal up={movement.SurfaceUp} right={movement.SurfaceRight}");
+        Vector3 cameraRight = _player.Camera.GlobalBasis.X;
+        cameraRight.Y = 0f;
+        cameraRight = cameraRight.Normalized();
+        if (!checkRight)
+            Require(movement.ClimbWishDirection.Dot(cameraForward) > 0.98f,
+                $"PREFIX ceiling W yaw={yaw:0} wish={movement.ClimbWishDirection} cameraForward={cameraForward} frameUp={movement.SurfaceUp}");
+        else
+            Require(movement.ClimbWishDirection.Dot(cameraRight) > 0.98f,
+                $"ceiling D yaw={yaw:0} wish={movement.ClimbWishDirection} cameraRight={cameraRight} frameRight={movement.SurfaceRight}");
+        if (!checkRight)
+        {
+            Vector3 requestedTangent = movement.RequestedVelocity - movement.ClimbSurfaceNormal * movement.RequestedVelocity.Dot(movement.ClimbSurfaceNormal);
+            Vector3 realizedTangent = movement.RealVelocity - movement.ClimbSurfaceNormal * movement.RealVelocity.Dot(movement.ClimbSurfaceNormal);
+            Require(requestedTangent.Dot(cameraForward) > 0.20f,
+                $"ceiling requested yaw={yaw:0} requested={movement.RequestedVelocity} tangent={requestedTangent} cameraForward={cameraForward}");
+            Require(realizedTangent.Dot(cameraForward) > 0.10f,
+                $"ceiling realized yaw={yaw:0} realized={movement.RealVelocity} tangent={realizedTangent} cameraForward={cameraForward}");
+        }
+    }
+
+    private void SetCameraYaw(float yaw)
+    {
+        Basis basis = new Basis(Vector3.Up, Mathf.DegToRad(yaw));
+        _player.Camera.GlobalTransform = new Transform3D(basis, _player.Camera.GlobalPosition);
+    }
+
+    private void Tick(float dt)
+    {
+        _player.Climbing.PhysicsTick(dt);
+        _player.TopOut.PhysicsTick(dt);
+        _player.Movement.PhysicsTick(dt);
+        _player.Climbing.PostMovementTick();
+        _player.TopOut.PostMovementTick();
+        _player.Movement.SyncClimbingMotionMode();
+    }
+
+    private void Aim(Vector3 point) => _player.Camera.LookAt(point, Vector3.Up);
+
+    private void ResetState()
+    {
+        ResetInputs();
+        _player.Climbing.ForceReset();
+        _player.TopOut.ForceReset();
+        _player.Movement.ResetMotion();
+        _ticks = 0;
+    }
+
+    private string Describe(HandSide side)
+    {
+        GrabAcquisitionDiagnostics diagnostics = side == HandSide.Left
+            ? _player.Climbing.Detector.LeftDiagnostics : _player.Climbing.Detector.RightDiagnostics;
+        HandGrabCandidate candidate = side == HandSide.Left ? _player.Climbing.LeftCandidate : _player.Climbing.RightCandidate;
+        return $"state={side} outcome={diagnostics.Outcome} gen={diagnostics.GeneratedTotal} valid={diagnostics.ValidatedCount} " +
+            $"reject={diagnostics.RejectionSummary()} candidate={candidate.Collider?.Name}/{candidate.QuerySource}/{candidate.Rejection}";
+    }
+
+    private void Fail(string message)
+    {
+        ResetInputs();
+        GD.PrintErr($"SMOKE_T11_RUNTIME_SURFACE_FRAME FAIL phase={_phase} tick={_ticks} {message}");
+        GetTree().Quit(1);
+        SetPhysicsProcess(false);
+    }
+
+    private static bool Finite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+    private static void ResetInputs()
+    {
+        Input.ActionRelease("grab_left"); Input.ActionRelease("grab_right");
+        Input.ActionRelease("move_forward"); Input.ActionRelease("move_right");
+    }
+    private static void Require(bool condition, string message)
+    { if (!condition) throw new InvalidOperationException(message); }
+}
+#endif
